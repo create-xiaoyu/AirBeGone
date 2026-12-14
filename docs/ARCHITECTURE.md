@@ -28,6 +28,8 @@
 
 共享池按群系注册表对象隔离。每个注册表会立即建立 3 个空气方块容器，并按需为实际遇到的均匀群系建立容器。
 
+每次遍历区块的 section 数组前获取一次共享池。池内用 `ConcurrentHashMap` 保存群系容器，命中时直接读取，首次遇到某个群系时用 `computeIfAbsent` 创建。单独处理延迟折叠任务时仍按当前世界获取共享池。
+
 若注册表共有 `B` 个群系，则共享 `ImmutablePalettedContainer` 的理论上界是 `B + 3`，而不是 section 数量。通常同一服务端的多个维度使用同一个动态注册表，因此也能跨维度复用。
 
 ## 方块写路径
@@ -80,6 +82,10 @@ C2ME 0.3.6.0 在完整区块状态中长期保留 `new ImposterProtoChunk(levelC
 `ImmutablePalettedContainer` 允许读取、序列化、`copy()` 和 `recreate()`；`set`、`getAndSet`、`getAndSetUnchecked` 仅允许同值写入，`onResize` 与 `read` 一律拒绝。`copy()`/`recreate()` 返回普通可变 `PalettedContainer`，并创建独立 palette：原版 `SingleValuePalette.copy()` 返回自身，仅调用父类 `copy()` 会让副本的 `read()` 污染共享原件。
 
 直接调用 `LevelChunkSection#setBlockState` 已由通用写时复制保护覆盖。进一步取得 `getStates()` 后直接修改 palette，或通过反射/Unsafe 写私有字段，仍不属于兼容写路径；异常是有意的失败保护，防止一次非法写入污染所有共享该容器的区块。
+
+## 高度图去重
+
+遍历一个完整区块的高度图时，先将当前数据与上一份已共享存储比较。位宽、元素数和打包数组内容全部相同时，直接复用该存储。其余情况仍由全局弱池按内容去重。这个临时引用只在本次遍历中使用，不影响弱池回收、写时复制以及保存和发包时的快照隔离。
 
 ## 生命周期与并发边界
 

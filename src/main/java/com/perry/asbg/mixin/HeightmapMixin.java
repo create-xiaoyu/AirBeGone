@@ -30,12 +30,14 @@ public abstract class HeightmapMixin implements HeightmapStorage {
     @Unique private boolean asbg$sharingClosed;
 
     @Override
-    public void asbg$shareStorage() {
+    public @Nullable SharedHeightmapStorage asbg$shareStorage(@Nullable SharedHeightmapStorage previous) {
         if (this.asbg$sharingClosed || this.data.getClass() != SimpleBitStorage.class) {
-            return;
+            return previous;
         }
-        this.data = HeightmapDeduplication.intern((SimpleBitStorage) this.data);
+        SharedHeightmapStorage shared = HeightmapDeduplication.intern((SimpleBitStorage) this.data, previous);
+        this.data = shared;
         this.asbg$sharingClosed = true;
+        return shared;
     }
 
     @Override

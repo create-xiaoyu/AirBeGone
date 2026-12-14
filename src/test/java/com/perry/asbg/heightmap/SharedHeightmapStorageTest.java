@@ -9,6 +9,21 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SharedHeightmapStorageTest {
     @Test
+    void adjacentMapsReuseOnlyMatchingContentAndLayout() {
+        var source = new SimpleBitStorage(11, 256);
+        var previous = HeightmapDeduplication.intern(source, null);
+        var matching = new SimpleBitStorage(11, 256);
+        assertTrue(previous.matches(matching));
+        assertSame(previous, HeightmapDeduplication.intern(matching, previous));
+        matching.set(255, 1);
+        assertEquals(0, previous.get(255));
+        assertFalse(previous.matches(matching));
+        assertSame(HeightmapDeduplication.intern(matching), HeightmapDeduplication.intern(matching, previous));
+        assertNotSame(previous, HeightmapDeduplication.intern(new SimpleBitStorage(12, 256), previous));
+        assertNotSame(previous, HeightmapDeduplication.intern(new SimpleBitStorage(11, 257), previous));
+    }
+
+    @Test
     void internChecksContentAndLayoutAfterHashMatching() {
         var plain = new SimpleBitStorage(11, 256);
         var shared = HeightmapDeduplication.intern(plain);

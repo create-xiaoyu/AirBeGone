@@ -1,10 +1,10 @@
 package com.perry.asbg.section;
 
 import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.perry.asbg.accessor.LevelChunkSectionStorage;
 import net.caffeinemc.mods.lithium.common.block.BlockStateFlags;
@@ -63,8 +63,9 @@ public final class ASBGSectionManager {
             return;
         }
 
+        SharedRegistryData data = sharedData(level);
         for (LevelChunkSection section : chunk.getSections()) {
-            canonicalizeBiomes(level, section);
+            canonicalizeBiomes(data, section);
         }
     }
 
@@ -117,7 +118,11 @@ public final class ASBGSectionManager {
     }
 
     static boolean canonicalizeStates(ServerLevel level, LevelChunkSection section) {
-        if (!isEnabled() || section.getClass() != LevelChunkSection.class
+        return isEnabled() && canonicalizeStates(sharedData(level), section);
+    }
+
+    private static boolean canonicalizeStates(SharedRegistryData data, LevelChunkSection section) {
+        if (section.getClass() != LevelChunkSection.class
                 || section.getStates().getClass() != PalettedContainer.class
                 || !section.hasOnlyAir()) {
             return false;
@@ -128,7 +133,7 @@ public final class ASBGSectionManager {
             return false;
         }
 
-        SharedAirData shared = sharedData(level).air(kind);
+        SharedAirData shared = data.air(kind);
         ((LevelChunkSectionStorage) section).asbg$setStates(shared.states());
 
         LithiumSectionData.SectionData sectionData = ((LithiumSectionData) section).lithium$getSectionData();
@@ -137,8 +142,8 @@ public final class ASBGSectionManager {
         return true;
     }
 
-    static void canonicalizeBiomes(ServerLevel level, LevelChunkSection section) {
-        if (!isEnabled() || section.getClass() != LevelChunkSection.class
+    private static void canonicalizeBiomes(SharedRegistryData data, LevelChunkSection section) {
+        if (section.getClass() != LevelChunkSection.class
                 || section.getBiomes().getClass() != PalettedContainer.class) {
             return;
         }
@@ -149,7 +154,7 @@ public final class ASBGSectionManager {
         }
 
         ((LevelChunkSectionStorage) section).asbg$setBiomes(
-                sharedData(level).biome(biomeKey.get())
+                data.biome(biomeKey.get())
         );
     }
 
@@ -161,9 +166,11 @@ public final class ASBGSectionManager {
     }
 
     private static void canonicalizeSections(ServerLevel level, LevelChunkSection[] sections) {
+        // 同一区块的所有段使用同一注册表，只在遍历前获取一次共享池，避免高世界逐段争抢全局锁。
+        SharedRegistryData data = sharedData(level);
         for (LevelChunkSection section : sections) {
-            canonicalizeStates(level, section);
-            canonicalizeBiomes(level, section);
+            canonicalizeStates(data, section);
+            canonicalizeBiomes(data, section);
         }
     }
 
@@ -305,7 +312,7 @@ public final class ASBGSectionManager {
         private final Registry<Biome> biomeRegistry;
         private final PalettedContainerFactory factory;
         private final Map<AirKind, SharedAirData> airData = new EnumMap<>(AirKind.class);
-        private final Map<ResourceKey<Biome>, ImmutablePalettedContainer<Holder<Biome>>> biomeData = new HashMap<>();
+        private final Map<ResourceKey<Biome>, ImmutablePalettedContainer<Holder<Biome>>> biomeData = new ConcurrentHashMap<>();
 
         private SharedRegistryData(Registry<Biome> biomeRegistry, PalettedContainerFactory factory) {
             this.biomeRegistry = biomeRegistry;
@@ -325,12 +332,15 @@ public final class ASBGSectionManager {
         }
 
         private ImmutablePalettedContainer<Holder<Biome>> biome(ResourceKey<Biome> key) {
-            synchronized (SHARED_DATA) {
-                return biomeData.computeIfAbsent(key, biomeKey -> new ImmutablePalettedContainer<>(
-                        biomeRegistry.getOrThrow(biomeKey),
-                        factory.biomeStrategy()
-                ));
+            // 读取已共享的群系无需加锁。并发首次遇到同一群系时，仍只建立一个容器。
+            var existing = biomeData.get(key);
+            if (existing != null) {
+                return existing;
             }
+            return biomeData.computeIfAbsent(key, biomeKey -> new ImmutablePalettedContainer<>(
+                    biomeRegistry.getOrThrow(biomeKey),
+                    factory.biomeStrategy()
+            ));
         }
     }
 }

@@ -11,9 +11,12 @@ import java.util.List;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -31,6 +34,7 @@ final class SectionIntegrationChecks {
         check(AirKind.fromState(Blocks.STONE.defaultBlockState()) == null, "stone classified as air");
 
         ServerLevel level = server.overworld();
+        checkBiomeSharing(level);
         SectionRefoldScheduler.clear(level);
         List<LevelChunkSection> candidates = new ArrayList<>();
         List<LevelChunk> chunks = new ArrayList<>();
@@ -93,6 +97,27 @@ final class SectionIntegrationChecks {
             ((ServerLevelData) level.getLevelData()).setGameTime(originalTime);
             SectionRefoldScheduler.clear(level);
         }
+    }
+
+    private static void checkBiomeSharing(ServerLevel level) {
+        // 独立区块不写入测试存档，验证整列填充和局部混合群系不会相互污染。
+        var chunk = new LevelChunk(level, new ChunkPos(10_003, 10_000));
+        var registry = level.registryAccess().lookupOrThrow(Registries.BIOME);
+        var plains = registry.getOrThrow(Biomes.PLAINS);
+        var desert = registry.getOrThrow(Biomes.DESERT);
+        var sampler = level.getChunkSource().randomState().sampler();
+        chunk.fillBiomesFromNoise((x, y, z, climate) -> plains, sampler);
+        var shared = chunk.getSection(0).getBiomes();
+        check(shared instanceof ImmutablePalettedContainer<?>, "uniform biome was not shared");
+        for (var section : chunk.getSections()) {
+            check(section.getBiomes() == shared, "identical biomes used different containers");
+        }
+        chunk.fillBiomesFromNoise((x, y, z, climate) -> (x & 1) == 0 ? plains : desert, sampler);
+        var mixed = chunk.getSection(0).getBiomes();
+        check(mixed.get(0, 0, 0) == plains && mixed.get(1, 0, 0) == desert, "mixed biomes changed");
+        check(shared.get(1, 0, 0) == plains, "biome write changed the shared container");
+        chunk.fillBiomesFromNoise((x, y, z, climate) -> plains, sampler);
+        check(chunk.getSection(0).getBiomes() == shared, "uniform biome did not reuse its container");
     }
 
     private static void check(boolean condition, String message) {

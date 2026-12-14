@@ -18,6 +18,42 @@ class PoiColumnTrackerTest {
     );
 
     @Test
+    void importedAndRepeatedMarkersKeepTheirOwnReadiness() {
+        var initial = LongOpenHashSet.of(0L, 42L);
+        var tracker = new PoiColumnTracker(initial, unloaded::add, cleared::incrementAndGet);
+        assertFalse(tracker.isReady(0));
+        assertFalse(tracker.isReady(42));
+        tracker.finishLoad(0);
+        tracker.finishLoad(0);
+        assertFalse(tracker.add(0));
+        assertTrue(tracker.isReady(0));
+        assertFalse(tracker.isReady(42));
+        tracker.beginLoad(0);
+        tracker.beginLoad(0);
+        assertFalse(tracker.add(0));
+        assertFalse(tracker.isReady(0));
+        tracker.finishLoad(42);
+        assertTrue(tracker.isReady(42));
+        assertFalse(tracker.isReady(0));
+    }
+
+    @Test
+    void unmarkedCompletionCanBeRestartedOrUnloaded() {
+        columns.finishLoad(0);
+        columns.beginLoad(0);
+        assertFalse(columns.isReady(0));
+        assertFalse(columns.remove(0));
+        assertTrue(unloaded.isEmpty());
+        columns.finishLoad(0);
+        assertFalse(columns.remove(0));
+        assertEquals(List.of(0L), unloaded);
+        assertFalse(columns.isReady(0));
+        columns.finishLoad(10);
+        columns.clear();
+        assertFalse(columns.isReady(10));
+    }
+
+    @Test
     void vanillaLoadMarkerDoesNotPublishAnEmptyResult() {
         columns.add(10);
         assertFalse(columns.isReady(10));

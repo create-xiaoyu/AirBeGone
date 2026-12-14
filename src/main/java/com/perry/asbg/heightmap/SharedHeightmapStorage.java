@@ -13,6 +13,13 @@ public final class SharedHeightmapStorage extends SimpleBitStorage {
         this.hash = 31 * (31 * getBits() + getSize()) + Arrays.hashCode(backing());
     }
 
+    boolean matches(SimpleBitStorage source) {
+        // 位宽或元素数不同的高度图可能有相同的数组长度，不能仅比较打包数据。
+        return getBits() == source.getBits()
+                && getSize() == source.getSize()
+                && Arrays.equals(backing(), source.getRaw());
+    }
+
     @Override
     public void set(int index, int value) {
         getAndSet(index, value);
