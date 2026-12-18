@@ -7,6 +7,7 @@ import com.perry.asbg.section.SectionRefoldScheduler;
 import io.netty.buffer.Unpooled;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
@@ -35,6 +36,9 @@ final class SectionIntegrationChecks {
 
         ServerLevel level = server.overworld();
         checkBiomeSharing(level);
+        Field pools = ASBGSectionManager.class.getDeclaredField("SHARED_DATA");
+        pools.setAccessible(true);
+        checkLazyPoolLookup(level, (Map<?, ?>) pools.get(null));
         SectionRefoldScheduler.clear(level);
         List<LevelChunkSection> candidates = new ArrayList<>();
         List<LevelChunk> chunks = new ArrayList<>();
@@ -97,6 +101,41 @@ final class SectionIntegrationChecks {
             ((ServerLevelData) level.getLevelData()).setGameTime(originalTime);
             SectionRefoldScheduler.clear(level);
         }
+    }
+
+    private static <K, V> void checkLazyPoolLookup(ServerLevel level, Map<K, V> pools) {
+        var chunk = new LevelChunk(level, new ChunkPos(10_004, 10_000));
+        var registry = level.registryAccess().lookupOrThrow(Registries.BIOME);
+        var sections = new LevelChunkSection[254];
+        for (int i = 0; i < sections.length; i++) {
+            sections[i] = new LevelChunkSection(level.palettedContainerFactory());
+        }
+        ASBGSectionManager.canonicalizeImposterSections(chunk, sections);
+        var shared = sections[0].getStates();
+        check(shared instanceof ImmutablePalettedContainer<?>, "air fixture did not fold");
+        var last = sections[sections.length - 1];
+
+        // 在共享池自身的锁内暂时移除当前注册表。多余的查找会重建条目，无需给生产路径加计数器。
+        synchronized (pools) {
+            var original = new IdentityHashMap<>(pools);
+            check(pools.remove(registry) != null, "missing pool before rescan");
+            try {
+                ASBGSectionManager.canonicalizeAll(chunk);
+                ASBGSectionManager.canonicalizeAllBiomes(chunk);
+                ASBGSectionManager.canonicalizeImposterSections(chunk, sections);
+                check(!pools.containsKey(registry), "already shared sections requested a pool");
+
+                last.setBlockState(15, 15, 15, Blocks.CAVE_AIR.defaultBlockState(), false);
+                ASBGSectionManager.canonicalizeImposterSections(chunk, sections);
+                check(!pools.containsKey(registry), "mixed air requested a pool");
+            } finally {
+                pools.putAll(original);
+            }
+        }
+
+        last.setBlockState(15, 15, 15, Blocks.AIR.defaultBlockState(), false);
+        ASBGSectionManager.canonicalizeImposterSections(chunk, sections);
+        check(last.getStates() == shared, "last section did not reuse the shared air container");
     }
 
     private static void checkBiomeSharing(ServerLevel level) {

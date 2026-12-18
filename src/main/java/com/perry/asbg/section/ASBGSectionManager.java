@@ -25,6 +25,7 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.chunk.PalettedContainerRO;
+import org.jspecify.annotations.Nullable;
 
 public final class ASBGSectionManager {
     private static final boolean ENABLED = Boolean.parseBoolean(
@@ -44,7 +45,7 @@ public final class ASBGSectionManager {
             return;
         }
 
-        canonicalizeSections(level, chunk.getSections());
+        canonicalizeSections(level, chunk.getSections(), true);
     }
 
     public static void canonicalizeImposterSections(
@@ -55,7 +56,7 @@ public final class ASBGSectionManager {
             return;
         }
 
-        canonicalizeSections(level, backingSections);
+        canonicalizeSections(level, backingSections, true);
     }
 
     public static void canonicalizeAllBiomes(LevelChunk chunk) {
@@ -63,10 +64,7 @@ public final class ASBGSectionManager {
             return;
         }
 
-        SharedRegistryData data = sharedData(level);
-        for (LevelChunkSection section : chunk.getSections()) {
-            canonicalizeBiomes(data, section);
-        }
+        canonicalizeSections(level, chunk.getSections(), false);
     }
 
     public static void prepareBlockWrite(LevelChunk chunk, BlockPos pos, BlockState newState) {
@@ -110,52 +108,33 @@ public final class ASBGSectionManager {
         }
 
         LevelChunkSection section = chunk.getSection(index);
-        if (section.getClass() == LevelChunkSection.class
-                && section.getStates().getClass() == PalettedContainer.class
-                && section.hasOnlyAir()) {
+        if (section.getClass() == LevelChunkSection.class && hasMutableAirStates(section)) {
             SectionRefoldScheduler.schedule(level, sectionPos(chunk, index));
         }
     }
 
     static boolean canonicalizeStates(ServerLevel level, LevelChunkSection section) {
-        return isEnabled() && canonicalizeStates(sharedData(level), section);
-    }
-
-    private static boolean canonicalizeStates(SharedRegistryData data, LevelChunkSection section) {
-        if (section.getClass() != LevelChunkSection.class
-                || section.getStates().getClass() != PalettedContainer.class
-                || !section.hasOnlyAir()) {
+        if (!isEnabled() || section.getClass() != LevelChunkSection.class || !hasMutableAirStates(section)) {
             return false;
         }
-
         AirKind kind = findUniformAirKind(section.getStates());
         if (kind == null) {
             return false;
         }
+        shareStates(section, sharedData(level).air(kind));
+        return true;
+    }
 
-        SharedAirData shared = data.air(kind);
+    private static boolean hasMutableAirStates(LevelChunkSection section) {
+        return section.getStates().getClass() == PalettedContainer.class && section.hasOnlyAir();
+    }
+
+    private static void shareStates(LevelChunkSection section, SharedAirData shared) {
         ((LevelChunkSectionStorage) section).asbg$setStates(shared.states());
 
         LithiumSectionData.SectionData sectionData = ((LithiumSectionData) section).lithium$getSectionData();
         sectionData.setCountsByFlag(shared.countsByFlag());
         sectionData.setRandomTickableBlocksByY(shared.randomTickCounts());
-        return true;
-    }
-
-    private static void canonicalizeBiomes(SharedRegistryData data, LevelChunkSection section) {
-        if (section.getClass() != LevelChunkSection.class
-                || section.getBiomes().getClass() != PalettedContainer.class) {
-            return;
-        }
-
-        Optional<ResourceKey<Biome>> biomeKey = findUniformBiomeKey(section.getBiomes());
-        if (biomeKey.isEmpty()) {
-            return;
-        }
-
-        ((LevelChunkSectionStorage) section).asbg$setBiomes(
-                data.biome(biomeKey.get())
-        );
     }
 
     public static void clearCaches() {
@@ -165,12 +144,37 @@ public final class ASBGSectionManager {
         SectionRefoldScheduler.clearAll();
     }
 
-    private static void canonicalizeSections(ServerLevel level, LevelChunkSection[] sections) {
-        // 同一区块的所有段使用同一注册表，只在遍历前获取一次共享池，避免高世界逐段争抢全局锁。
-        SharedRegistryData data = sharedData(level);
+    private static void canonicalizeSections(ServerLevel level, LevelChunkSection[] sections, boolean includeStates) {
+        SharedRegistryData data = null;
         for (LevelChunkSection section : sections) {
-            canonicalizeStates(data, section);
-            canonicalizeBiomes(data, section);
+            if (section.getClass() != LevelChunkSection.class) {
+                continue;
+            }
+
+            // 已折叠的段和其他模组的自定义容器都无需再检查内容。
+            boolean checkStates = includeStates && hasMutableAirStates(section);
+            var biomes = section.getBiomes();
+            boolean checkBiomes = biomes.getClass() == PalettedContainer.class;
+            if (!checkStates && !checkBiomes) {
+                continue;
+            }
+
+            AirKind kind = checkStates ? findUniformAirKind(section.getStates()) : null;
+            Optional<ResourceKey<Biome>> biomeKey = checkBiomes ? findUniformBiomeKey(biomes) : Optional.empty();
+            if (kind == null && biomeKey.isEmpty()) {
+                continue;
+            }
+
+            // 只有确定会替换容器时才访问注册表和全局锁。后续段复用本次扫描取得的共享池。
+            if (data == null) {
+                data = sharedData(level);
+            }
+            if (kind != null) {
+                shareStates(section, data.air(kind));
+            }
+            if (biomeKey.isPresent()) {
+                ((LevelChunkSectionStorage) section).asbg$setBiomes(data.biome(biomeKey.get()));
+            }
         }
     }
 
@@ -198,7 +202,7 @@ public final class ASBGSectionManager {
         }
     }
 
-    private static AirKind findUniformAirKind(PalettedContainer<BlockState> states) {
+    private static @Nullable AirKind findUniformAirKind(PalettedContainer<BlockState> states) {
         BlockState first = states.get(0, 0, 0);
         AirKind kind = AirKind.fromState(first);
         if (kind == null) {
