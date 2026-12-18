@@ -4,19 +4,10 @@
 
 ## 加载与读取
 
-原版同步加载先写入 `loadedChunks` 标记再解包，异步预取完成时则先解包再写标记。`PoiColumnTracker` 继承 `LongOpenHashSet`，保留原版标记，并用 `mismatchedColumns` 只记录标记和解包完成状态不同的列。原版 `pendingLoads`、锁和调度顺序保持不变。
-
-| 原版标记 | 在差异集合中 | 查询结果 |
-| --- | --- | --- |
-| 无 | 否 | 未加载 |
-| 有 | 是 | 同步加载中，尚未就绪 |
-| 无 | 是 | 预取已解包，已就绪 |
-| 有 | 否 | 已加载且就绪 |
-
-加载完成后，稳定的列只占用原版集合中的一个条目。差异集合为空时，查询只查一次原版集合。
+原版 loadedChunks 在同步解包前就会加入标记，不能用来判断数据已经就绪。本模组将该集合替换为 LongOpenHashSet 的子类 PoiColumnTracker，另存按列编码的 readyColumns。原版 pendingLoads、锁和调度顺序保持不变。
 
 - 开始解包时清除该列的完成标记；有记录的 section 正常写入原 map，空记录不入表。
-- 整列解包正常返回后，确保 Lithium 列位图存在，再将该列标记为就绪。异常返回不发布。
+- 整列解包正常返回后，确保 Lithium 列位图存在，再发布 readyColumns 标记。异常返回不发布。
 - 原版 get(long) 和 Lithium 的 lithium$getElementAt(long) 读到 null 时，仅在高度合法且整列就绪时返回共享 Optional.empty()；未加载仍返回 null。
 - 热查询使用 ModifyReturnValue，不创建 CallbackInfoReturnable，不创建临时 SectionPos/ChunkPos 对象，也不扫描 section。
 - 原版 getOrCreate、setDirty 和 writeChunk 保留；保存流程本来就跳过缺少的 section。没有新磁盘格式。
@@ -42,8 +33,6 @@ C2ME 0.3.6.0.0 的 POI 卸载会先保存并移除 section，再调用原版 loa
 默认开启，跟随 `-Dairbegone.enabled` 总开关；设为 false 会关闭本模组全部优化。测试参数 `-PpoiTestOptimize=false` 也传递这个总开关。
 
 运行 C2ME 兼容性测试时传入 `-PpoiTestRequireC2me=true`。写入和重启读取两个阶段都会检查实际卸载入口，缺失时测试失败。
-
-每次 `reload` 都要配对一次新的 `write`。`reload` 会在验证工作站占用后释放并保存该工作站，因此连续两次读取会使第二次占用检查失败。验证关闭优化后的存档兼容性时，先开启优化执行 `write`，然后在同一测试目录用 `-PpoiTestOptimize=false` 执行 `reload`。
 
 `src/test/java` 下的 `PoiColumnTrackerTest` 验证加载中和完成状态的区别，以及普通、迭代和批量卸载。同一源码集中的 `PoiIntegrationTest` 由 `runPoiTestServer -PpoiIntegrationTest` 启动。它使用 1728 高度（108 层）的专用 PoiManager，验证 201 个空列、异步预取及丢弃、范围检查、POI 增删、占用和释放、附近查询、实际 C2ME 卸载和保存后重启读取。关闭 POI 优化时，section 条目数应为实际加载列数 × 108（附近搜索可能额外加载邻列）。开启时仅保留 3 个实际 PoiSection。
 
